@@ -63,15 +63,21 @@ struct TabScreen: View {
         }
     }
 
-    /// Frosted strip behind the clock and battery; the page scrolls under it.
+    /// Before iOS 26 (no scroll edge effect): a blur behind the clock and battery that fades out downward.
+    @ViewBuilder
     private var statusBarBlur: some View {
-        VStack(spacing: 0) {
-            Color.clear
-                .frame(height: 0)
-                .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
-            Spacer()
+        if #unavailable(iOS 26.0) {
+            VStack(spacing: 0) {
+                Color.clear
+                    .frame(height: 16)
+                    .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.6),
+                                                 .init(color: .clear, location: 1)],
+                                         startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .top))
+                Spacer()
+            }
+            .allowsHitTesting(false)
         }
-        .allowsHitTesting(false)
     }
 
     /// The toolbar while scrolling: just the site, small, at the very bottom. Tap to bring the bar back.
