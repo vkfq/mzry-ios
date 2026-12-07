@@ -21,12 +21,12 @@ struct BrowserView: View {
         }
         .sheet(item: $sheet) { s in
             switch s {
-            case .settings: SettingsView(browser: browser)
-            case .downloads: DownloadsView(downloads: browser.downloads)
+            case .settings: SettingsView(browser: browser).preferredColorScheme(.dark)
+            case .downloads: DownloadsView(downloads: browser.downloads).preferredColorScheme(.dark)
             }
         }
         .fullScreenCover(isPresented: $showTabs) {
-            TabsView(browser: browser, isPresented: $showTabs)
+            TabsView(browser: browser, isPresented: $showTabs).preferredColorScheme(.dark)
         }
     }
 }
@@ -61,23 +61,37 @@ struct TabScreen: View {
             }
             bar
         }
+        // Status bar and glass follow the page: dark text on light sites, light text on dark ones.
+        .preferredColorScheme(tab.showsStart || !tab.topIsLight ? .dark : .light)
     }
 
-    /// Before iOS 26 (no scroll edge effect): a blur behind the clock and battery that fades out downward.
-    @ViewBuilder
+    /// Safari-style top edge. A fixed header's colour continues up under the clock; otherwise the page
+    /// runs under a blur that is strongest at the very top and fades out just below the status bar.
     private var statusBarBlur: some View {
-        if #unavailable(iOS 26.0) {
-            VStack(spacing: 0) {
-                Color.clear
-                    .frame(height: 16)
-                    .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.6),
+        GeometryReader { g in
+            let h = g.safeAreaInsets.top
+            let fade: CGFloat = 22
+            Group {
+                if tab.topSolid, let c = tab.topColor {
+                    c.frame(height: h)
+                } else {
+                    ZStack {
+                        BlurView()
+                        (tab.topColor ?? Theme.canvas).opacity(0.55)
+                    }
+                    .frame(height: h + fade)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                                 .init(color: .black, location: h / (h + fade) * 0.7),
                                                  .init(color: .clear, location: 1)],
-                                         startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .top))
-                Spacer()
+                                         startPoint: .top, endPoint: .bottom))
+                }
             }
-            .allowsHitTesting(false)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(edges: .top)
         }
+        .allowsHitTesting(false)
+        .opacity(tab.showsStart ? 0 : 1)
+        .animation(.easeOut(duration: 0.2), value: tab.topSolid)
     }
 
     /// The toolbar while scrolling: just the site, small, at the very bottom. Tap to bring the bar back.
@@ -204,9 +218,9 @@ struct TabScreen: View {
         } label: {
             Text("\(browser.tabs.count)")
                 .font(.system(size: 13, weight: .bold, design: .rounded))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Color.primary)
                 .frame(width: 20, height: 20)
-                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(Color.white, lineWidth: 1.6))
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(Color.primary, lineWidth: 1.6))
                 .frame(width: 46, height: 46)
                 .contentShape(Circle())
         }
@@ -237,7 +251,7 @@ struct TabScreen: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Color.primary)
                 .frame(width: 46, height: 46)
                 .contentShape(Circle())
         }
@@ -299,4 +313,13 @@ struct WebHost: UIViewRepresentable {
             webView.bottomAnchor.constraint(equalTo: v.bottomAnchor),
         ])
     }
+}
+
+/// UIKit blur (follows light/dark with the page).
+struct BlurView: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+    }
+
+    func updateUIView(_ v: UIVisualEffectView, context: Context) {}
 }

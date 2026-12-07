@@ -5,7 +5,6 @@ struct MzryApp: App {
     var body: some Scene {
         WindowGroup {
             BrowserView()
-                .preferredColorScheme(.dark)
                 .tint(Theme.accent)
         }
     }

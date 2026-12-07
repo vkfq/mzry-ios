@@ -20,6 +20,13 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var chromeCollapsed = false
     private var lastOffset: CGFloat = 0
 
+    /// What the page shows at the top edge, so the status-bar area can match it like Safari:
+    /// a fixed header's colour continues up under the clock, otherwise a tinted gradual blur.
+    @Published var topColor: Color?
+    @Published var topSolid = false
+    @Published var topIsLight = false
+    private var sampleTask: Task<Void, Never>?
+
     /// A tab with nothing loaded shows the mzry start page.
     var showsStart: Bool { url == nil }
 
@@ -40,11 +47,6 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         // The toolbar floats over the page: leave room so the end of a page can scroll clear of it.
         webView.scrollView.contentInset.bottom = 64
         webView.scrollView.verticalScrollIndicatorInsets.bottom = 64
-        if #available(iOS 26.0, *) {
-            // Safari's gradual blur where the page meets the status bar and the toolbar.
-            webView.scrollView.topEdgeEffect.style = .soft
-            webView.scrollView.bottomEdgeEffect.style = .soft
-        }
         webView.navigationDelegate = self
         webView.uiDelegate = self
         observe()
@@ -76,6 +78,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
     private func scrolled(y: CGFloat, top: CGFloat, end: CGFloat, user: Bool) {
         defer { lastOffset = y }
+        if abs(y - lastOffset) > 0.5 { sampleTop() }
         guard user else { return }
         let dy = y - lastOffset
         if y <= top + 4 || (end > top && y >= end - 4) {
@@ -85,6 +88,49 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         } else if dy < -10 {
             setCollapsed(false)
         }
+    }
+
+    /// Reads the colour at the top of the page (debounced while scrolling).
+    func sampleTop(after delay: Double = 0.12) {
+        sampleTask?.cancel()
+        sampleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled, !self.showsStart else { return }
+            let result = try? await self.webView.evaluateJavaScript(Self.sampleJS)
+            guard let s = result as? String, let d = s.data(using: .utf8),
+                  let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                  let rgb = Self.parseRGB(o["color"] as? String ?? "") else { return }
+            let lum = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
+            self.topColor = Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+            self.topSolid = o["fixed"] as? Bool ?? false
+            self.topIsLight = lum > 0.6
+        }
+    }
+
+    private static let sampleJS = """
+    (() => {
+      const op = c => c && c !== 'transparent' && !/,\\s*0(\\.0+)?\\)$/.test(c);
+      let n = document.elementFromPoint(innerWidth / 2, 2), color = null, fixed = false;
+      for (; n && n !== document.documentElement; n = n.parentElement) {
+        const s = getComputedStyle(n);
+        if (!color && op(s.backgroundColor)) color = s.backgroundColor;
+        if ((s.position === 'fixed' || s.position === 'sticky') && n.getBoundingClientRect().top <= 2) { fixed = !!color; break; }
+      }
+      if (!color) for (const e of [document.body, document.documentElement]) {
+        const c = e && getComputedStyle(e).backgroundColor;
+        if (op(c)) { color = c; break; }
+      }
+      return JSON.stringify({ fixed, color: color || 'rgb(255,255,255)' });
+    })()
+    """
+
+    private static func parseRGB(_ s: String) -> (r: Double, g: Double, b: Double)? {
+        guard let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")"), open < close else { return nil }
+        let parts = s[s.index(after: open)..<close]
+            .split(whereSeparator: { $0 == "," || $0 == " " || $0 == "/" })
+            .compactMap { Double($0) }
+        guard parts.count >= 3 else { return nil }
+        return (parts[0] / 255, parts[1] / 255, parts[2] / 255)
     }
 
     func setCollapsed(_ c: Bool) {
@@ -149,6 +195,11 @@ extension BrowserTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         setCollapsed(false)
+        sampleTop(after: 0.3)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        sampleTop(after: 0.05)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

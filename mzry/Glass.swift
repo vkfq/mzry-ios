@@ -54,7 +54,7 @@ struct GlassIconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(disabled ? 0.3 : 0.95))
+                .foregroundStyle(Color.primary.opacity(disabled ? 0.3 : 0.95))
                 .frame(width: size, height: size)
                 .contentShape(Circle())
         }
