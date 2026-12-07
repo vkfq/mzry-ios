@@ -324,7 +324,7 @@ struct VariableBlur: UIViewRepresentable {
 }
 
 final class VariableBlurView: UIVisualEffectView {
-    private let usesFilter: Bool
+    private var usesFilter = false
     private let solidFraction: CGFloat
     private let fallbackMask = CAGradientLayer()
 
