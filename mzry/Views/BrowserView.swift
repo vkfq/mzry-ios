@@ -340,6 +340,13 @@ final class ProgressiveBlurView: UIView {
             m.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
             m.locations = [0, NSNumber(value: Double(end * 0.45)), NSNumber(value: Double(end))]
             blur.layer.mask = m
+            // Pure blur: keep only the backdrop (the blur itself), hide the material's tint/fill layers,
+            // and pin the style so nothing flips between light and dark with the page.
+            blur.overrideUserInterfaceStyle = .dark
+            let parts = blur.subviews
+            if parts.contains(where: { String(describing: type(of: $0)).contains("Backdrop") }) {
+                for v in parts where !String(describing: type(of: v)).contains("Backdrop") { v.alpha = 0 }
+            }
             masks.append(m)
             addSubview(blur)
         }
