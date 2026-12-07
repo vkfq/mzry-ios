@@ -70,20 +70,14 @@ struct TabScreen: View {
     private var statusBarBlur: some View {
         GeometryReader { g in
             let h = g.safeAreaInsets.top
-            let fade: CGFloat = 22
+            let fade: CGFloat = 34
             Group {
                 if tab.topSolid, let c = tab.topColor {
                     c.frame(height: h)
                 } else {
-                    ZStack {
-                        BlurView()
-                        (tab.topColor ?? Theme.canvas).opacity(0.55)
-                    }
-                    .frame(height: h + fade)
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                                 .init(color: .black, location: h / (h + fade) * 0.7),
-                                                 .init(color: .clear, location: 1)],
-                                         startPoint: .top, endPoint: .bottom))
+                    // Real progressive blur (radius falls off toward the bottom), like Safari and system apps.
+                    VariableBlur(maxRadius: 14, solidFraction: h / (h + fade) * 0.75)
+                        .frame(height: h + fade)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -315,11 +309,88 @@ struct WebHost: UIViewRepresentable {
     }
 }
 
-/// UIKit blur (follows light/dark with the page).
-struct BlurView: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIVisualEffectView {
-        UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+/// Progressive (variable-radius) blur: full strength over the top `solidFraction`, easing to none at the bottom.
+/// Uses Core Animation's built-in variableBlur filter (the one iOS uses for its own bars); if that is ever
+/// unavailable it falls back to a plain blur faded out with a mask.
+struct VariableBlur: UIViewRepresentable {
+    var maxRadius: CGFloat
+    var solidFraction: CGFloat
+
+    func makeUIView(context: Context) -> VariableBlurView {
+        VariableBlurView(maxRadius: maxRadius, solidFraction: solidFraction)
     }
 
-    func updateUIView(_ v: UIVisualEffectView, context: Context) {}
+    func updateUIView(_ v: VariableBlurView, context: Context) {}
+}
+
+final class VariableBlurView: UIVisualEffectView {
+    private let usesFilter: Bool
+    private let solidFraction: CGFloat
+    private let fallbackMask = CAGradientLayer()
+
+    init(maxRadius: CGFloat, solidFraction: CGFloat) {
+        self.solidFraction = min(max(solidFraction, 0.05), 0.95)
+        var applied = false
+        super.init(effect: UIBlurEffect(style: .regular))
+        if let filter = Self.makeFilter(radius: maxRadius, mask: Self.maskImage(solid: self.solidFraction)),
+           let backdrop = subviews.first?.layer {
+            backdrop.filters = [filter]
+            // Drop the material's tint and grain layers: pure blur only.
+            for v in subviews.dropFirst() { v.alpha = 0 }
+            applied = true
+        }
+        usesFilter = applied
+        if !applied {
+            fallbackMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+            fallbackMask.locations = [0, NSNumber(value: Double(self.solidFraction)), 1]
+            layer.mask = fallbackMask
+        }
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if !usesFilter { fallbackMask.frame = bounds }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard usesFilter, let window, let backdrop = subviews.first?.layer else { return }
+        backdrop.setValue(window.traitCollection.displayScale, forKey: "scale")
+    }
+
+    private static func makeFilter(radius: CGFloat, mask: CGImage?) -> NSObject? {
+        guard let mask,
+              let cls = NSClassFromString("CAFilter") as AnyObject as? NSObjectProtocol else { return nil }
+        let sel = NSSelectorFromString("filterWithType:")
+        guard cls.responds(to: sel),
+              let filter = cls.perform(sel, with: "variableBlur")?.takeUnretainedValue() as? NSObject else { return nil }
+        filter.setValue(radius, forKey: "inputRadius")
+        filter.setValue(mask, forKey: "inputMaskImage")
+        filter.setValue(true, forKey: "inputNormalizeEdges")
+        return filter
+    }
+
+    /// Opaque = full blur. Opaque over the top `solid` part, then an eased fade to transparent.
+    private static func maskImage(solid: CGFloat) -> CGImage? {
+        let size = CGSize(width: 1, height: 128)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let steps = 8
+            var colors: [CGColor] = [UIColor.black.cgColor]
+            var locations: [CGFloat] = [0]
+            for i in 0...steps {
+                let t = CGFloat(i) / CGFloat(steps)
+                let alpha = 1 - (t * t * (3 - 2 * t)) // smoothstep fall-off
+                colors.append(UIColor.black.withAlphaComponent(alpha).cgColor)
+                locations.append(solid + (1 - solid) * t)
+            }
+            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locations) else { return }
+            ctx.cgContext.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+        }
+        return img.cgImage
+    }
 }
