@@ -47,6 +47,10 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         // The toolbar floats over the page: leave room so the end of a page can scroll clear of it.
         webView.scrollView.contentInset.bottom = 64
         webView.scrollView.verticalScrollIndicatorInsets.bottom = 64
+        if #available(iOS 26.0, *) {
+            webView.scrollView.topEdgeEffect.style = .soft
+            webView.scrollView.bottomEdgeEffect.style = .soft
+        }
         webView.navigationDelegate = self
         webView.uiDelegate = self
         observe()

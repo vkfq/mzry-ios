@@ -59,6 +59,12 @@ struct TabScreen: View {
                     .onTapGesture { stopEditing() }
                     .transition(.opacity)
             }
+            if #available(iOS 26.0, *), !tab.showsStart {
+                ScrollEdgeElement(scrollView: tab.webView.scrollView, edge: .bottom)
+                    .frame(height: tab.chromeCollapsed ? 30 : 70)
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+            }
             bar
         }
         // Status bar and glass follow the page: dark text on light sites, light text on dark ones.
@@ -74,8 +80,11 @@ struct TabScreen: View {
             Group {
                 if tab.topSolid, let c = tab.topColor {
                     c.frame(height: h)
+                } else if #available(iOS 26.0, *) {
+                    // The system's own soft scroll-edge blur (what Safari uses), anchored to the status-bar area.
+                    ScrollEdgeElement(scrollView: tab.webView.scrollView, edge: .top)
+                        .frame(height: h)
                 } else {
-                    // Real progressive blur (radius falls off toward the bottom), like Safari and system apps.
                     VariableBlur(maxRadius: 14, solidFraction: h / (h + fade) * 0.75)
                         .frame(height: h + fade)
                 }
@@ -309,42 +318,43 @@ struct WebHost: UIViewRepresentable {
     }
 }
 
-/// Progressive (variable-radius) blur: full strength over the top `solidFraction`, easing to none at the bottom.
-/// Uses Core Animation's built-in variableBlur filter (the one iOS uses for its own bars); if that is ever
-/// unavailable it falls back to a plain blur faded out with a mask.
+/// Marks a region as a bar over the page's scroll edge; iOS 26 then draws its soft edge blur under it.
+@available(iOS 26.0, *)
+struct ScrollEdgeElement: UIViewRepresentable {
+    let scrollView: UIScrollView
+    let edge: UIRectEdge
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.backgroundColor = .clear
+        v.isUserInteractionEnabled = false
+        let i = UIScrollEdgeElementContainerInteraction()
+        i.scrollView = scrollView
+        i.edge = edge
+        v.addInteraction(i)
+        return v
+    }
+
+    func updateUIView(_ v: UIView, context: Context) {}
+}
+
+/// Before iOS 26: a blur faded out downward with a mask.
 struct VariableBlur: UIViewRepresentable {
     var maxRadius: CGFloat
     var solidFraction: CGFloat
 
-    func makeUIView(context: Context) -> VariableBlurView {
-        VariableBlurView(maxRadius: maxRadius, solidFraction: solidFraction)
-    }
-
-    func updateUIView(_ v: VariableBlurView, context: Context) {}
+    func makeUIView(context: Context) -> FadingBlurView { FadingBlurView(solidFraction: solidFraction) }
+    func updateUIView(_ v: FadingBlurView, context: Context) {}
 }
 
-final class VariableBlurView: UIVisualEffectView {
-    private var usesFilter = false
-    private let solidFraction: CGFloat
-    private let fallbackMask = CAGradientLayer()
+final class FadingBlurView: UIVisualEffectView {
+    private let fade = CAGradientLayer()
 
-    init(maxRadius: CGFloat, solidFraction: CGFloat) {
-        self.solidFraction = min(max(solidFraction, 0.05), 0.95)
-        var applied = false
-        super.init(effect: UIBlurEffect(style: .regular))
-        if let filter = Self.makeFilter(radius: maxRadius, mask: Self.maskImage(solid: self.solidFraction)),
-           let backdrop = subviews.first?.layer {
-            backdrop.filters = [filter]
-            // Drop the material's tint and grain layers: pure blur only.
-            for v in subviews.dropFirst() { v.alpha = 0 }
-            applied = true
-        }
-        usesFilter = applied
-        if !applied {
-            fallbackMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-            fallbackMask.locations = [0, NSNumber(value: Double(self.solidFraction)), 1]
-            layer.mask = fallbackMask
-        }
+    init(solidFraction: CGFloat) {
+        super.init(effect: UIBlurEffect(style: .systemThinMaterial))
+        fade.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+        fade.locations = [0, NSNumber(value: Double(min(max(solidFraction, 0.05), 0.95))), 1]
+        layer.mask = fade
         isUserInteractionEnabled = false
     }
 
@@ -352,45 +362,6 @@ final class VariableBlurView: UIVisualEffectView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if !usesFilter { fallbackMask.frame = bounds }
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        guard usesFilter, let window, let backdrop = subviews.first?.layer else { return }
-        backdrop.setValue(window.traitCollection.displayScale, forKey: "scale")
-    }
-
-    private static func makeFilter(radius: CGFloat, mask: CGImage?) -> NSObject? {
-        guard let mask,
-              let cls = NSClassFromString("CAFilter") as AnyObject as? NSObjectProtocol else { return nil }
-        let sel = NSSelectorFromString("filterWithType:")
-        guard cls.responds(to: sel),
-              let filter = cls.perform(sel, with: "variableBlur")?.takeUnretainedValue() as? NSObject else { return nil }
-        filter.setValue(radius, forKey: "inputRadius")
-        filter.setValue(mask, forKey: "inputMaskImage")
-        filter.setValue(true, forKey: "inputNormalizeEdges")
-        return filter
-    }
-
-    /// Opaque = full blur. Opaque over the top `solid` part, then an eased fade to transparent.
-    private static func maskImage(solid: CGFloat) -> CGImage? {
-        let size = CGSize(width: 1, height: 128)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            let steps = 8
-            var colors: [CGColor] = [UIColor.black.cgColor]
-            var locations: [CGFloat] = [0]
-            for i in 0...steps {
-                let t = CGFloat(i) / CGFloat(steps)
-                let alpha = 1 - (t * t * (3 - 2 * t)) // smoothstep fall-off
-                colors.append(UIColor.black.withAlphaComponent(alpha).cgColor)
-                locations.append(solid + (1 - solid) * t)
-            }
-            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locations) else { return }
-            ctx.cgContext.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
-        }
-        return img.cgImage
+        fade.frame = bounds
     }
 }
