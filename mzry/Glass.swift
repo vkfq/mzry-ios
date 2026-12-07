@@ -12,9 +12,15 @@ private func mzryGlass(_ interactive: Bool, _ tint: Color?) -> Glass {
 
 extension View {
     @ViewBuilder
-    func glass<S: Shape>(_ shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
+    func glass<S: Shape>(_ shape: S, interactive: Bool = false, tint: Color? = nil,
+                         id: String? = nil, in ns: Namespace.ID? = nil) -> some View {
         if #available(iOS 26.0, *) {
-            self.glassEffect(mzryGlass(interactive, tint), in: shape)
+            if let id, let ns {
+                // Same id in one GlassEffectContainer = Apple's Liquid Glass morph between the shapes.
+                self.glassEffect(mzryGlass(interactive, tint), in: shape).glassEffectID(id, in: ns)
+            } else {
+                self.glassEffect(mzryGlass(interactive, tint), in: shape)
+            }
         } else {
             self.background(.ultraThinMaterial, in: shape)
                 .overlay(shape.stroke(Color.white.opacity(0.12), lineWidth: 0.5))
@@ -40,6 +46,8 @@ struct GlassIconButton: View {
     let symbol: String
     var size: CGFloat = 46
     var disabled = false
+    var glassID: String? = nil
+    var ns: Namespace.ID? = nil
     let action: () -> Void
 
     var body: some View {
@@ -52,7 +60,7 @@ struct GlassIconButton: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .glass(Circle(), interactive: true)
+        .glass(Circle(), interactive: true, id: glassID, in: ns)
     }
 }
 

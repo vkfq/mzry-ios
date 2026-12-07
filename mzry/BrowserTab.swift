@@ -83,7 +83,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     func setCollapsed(_ c: Bool) {
-        if chromeCollapsed != c { chromeCollapsed = c }
+        guard chromeCollapsed != c else { return }
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { chromeCollapsed = c }
     }
 
     func load(_ input: String) {

@@ -41,6 +41,7 @@ struct TabScreen: View {
     @State private var editing = false
     @State private var query = ""
     @FocusState private var focused: Bool
+    @Namespace private var glassNS
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -58,13 +59,8 @@ struct TabScreen: View {
                     .onTapGesture { stopEditing() }
                     .transition(.opacity)
             }
-            if tab.chromeCollapsed && !editing {
-                compactBar
-            } else {
-                bar.transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            bar
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.86), value: tab.chromeCollapsed)
     }
 
     /// Frosted strip behind the clock and battery; the page scrolls under it.
@@ -91,29 +87,36 @@ struct TabScreen: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .glass(Capsule(), interactive: true)
-        .offset(y: 20)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .glass(Capsule(), interactive: true, id: "address", in: glassNS)
     }
 
     // MARK: toolbar
 
+    /// Full bar and the compact pill live in one glass container: the address glass morphs into the pill
+    /// and the round buttons melt into it (Apple's Liquid Glass transition on iOS 26).
     private var bar: some View {
-        GlassGroup(spacing: 12) {
-            HStack(spacing: 10) {
-                if !editing {
-                    GlassIconButton(symbol: "chevron.left", disabled: !tab.canGoBack) { tab.webView.goBack() }
-                        .transition(.scale.combined(with: .opacity))
-                }
-                address
-                if !editing {
-                    tabsButton.transition(.scale.combined(with: .opacity))
-                    menu.transition(.scale.combined(with: .opacity))
+        let collapsed = tab.chromeCollapsed && !editing
+        return GlassGroup(spacing: 12) {
+            if collapsed {
+                compactBar
+            } else {
+                HStack(spacing: 10) {
+                    if !editing {
+                        GlassIconButton(symbol: "chevron.left", disabled: !tab.canGoBack, glassID: "back", ns: glassNS) {
+                            tab.webView.goBack()
+                        }
+                    }
+                    address
+                    if !editing {
+                        tabsButton
+                        menu
+                    }
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
+        .padding(.horizontal, collapsed ? 0 : 14)
+        .padding(.bottom, collapsed ? 0 : 8)
+        .offset(y: collapsed ? 20 : 0)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: editing)
     }
 
@@ -168,7 +171,7 @@ struct TabScreen: View {
         .padding(.horizontal, 16)
         .frame(height: 46)
         .overlay(alignment: .bottom) { progressLine }
-        .glass(Capsule(), interactive: !editing, tint: tab.incognito ? Theme.accent.opacity(0.35) : nil)
+        .glass(Capsule(), interactive: !editing, tint: tab.incognito ? Theme.accent.opacity(0.35) : nil, id: "address", in: glassNS)
     }
 
     @ViewBuilder
@@ -202,7 +205,7 @@ struct TabScreen: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glass(Circle(), interactive: true)
+        .glass(Circle(), interactive: true, id: "tabs", in: glassNS)
     }
 
     private var menu: some View {
@@ -232,7 +235,7 @@ struct TabScreen: View {
                 .frame(width: 46, height: 46)
                 .contentShape(Circle())
         }
-        .glass(Circle(), interactive: true)
+        .glass(Circle(), interactive: true, id: "menu", in: glassNS)
     }
 
     // MARK: helpers
