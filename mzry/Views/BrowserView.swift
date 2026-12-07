@@ -59,12 +59,6 @@ struct TabScreen: View {
                     .onTapGesture { stopEditing() }
                     .transition(.opacity)
             }
-            if #available(iOS 26.0, *), !tab.showsStart {
-                ScrollEdgeElement(scrollView: tab.webView.scrollView, edge: .bottom)
-                    .frame(height: tab.chromeCollapsed ? 30 : 70)
-                    .ignoresSafeArea(edges: .bottom)
-                    .allowsHitTesting(false)
-            }
             bar
         }
         // Status bar and glass follow the page: dark text on light sites, light text on dark ones.
@@ -80,12 +74,10 @@ struct TabScreen: View {
             Group {
                 if tab.topSolid, let c = tab.topColor {
                     c.frame(height: h)
-                } else if #available(iOS 26.0, *) {
-                    // The system's own soft scroll-edge blur (what Safari uses), anchored to the status-bar area.
-                    ScrollEdgeElement(scrollView: tab.webView.scrollView, edge: .top)
-                        .frame(height: h)
                 } else {
-                    VariableBlur(maxRadius: 14, solidFraction: h / (h + fade) * 0.75)
+                    // Real progressive blur: stacked system blurs that end one after another,
+                    // so the blur is strongest at the top and weakens gradually downward.
+                    ProgressiveBlur()
                         .frame(height: h + fade)
                 }
             }
@@ -280,7 +272,13 @@ struct TabScreen: View {
     private func startEditing() {
         query = tab.showsStart ? "" : (tab.url?.absoluteString ?? "")
         editing = true
-        DispatchQueue.main.async { focused = true }
+        DispatchQueue.main.async {
+            focused = true
+            // Whole address selected, so typing replaces it (like Safari).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
+            }
+        }
     }
 
     private func stopEditing() {
@@ -315,6 +313,43 @@ struct WebHost: UIViewRepresentable {
             webView.topAnchor.constraint(equalTo: v.topAnchor),
             webView.bottomAnchor.constraint(equalTo: v.bottomAnchor),
         ])
+    }
+}
+
+/// Progressive blur from public UIKit only: `layers` blur views stacked, each masked to end a little higher.
+/// Where they overlap the blur compounds, so the radius really grows toward the top edge.
+struct ProgressiveBlur: UIViewRepresentable {
+    var layers = 4
+
+    func makeUIView(context: Context) -> ProgressiveBlurView { ProgressiveBlurView(layers: layers) }
+    func updateUIView(_ v: ProgressiveBlurView, context: Context) {}
+}
+
+final class ProgressiveBlurView: UIView {
+    private var masks: [CAGradientLayer] = []
+
+    init(layers: Int) {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        for i in 0..<layers {
+            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+            blur.frame = bounds
+            blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            let end = 1 - CGFloat(i) / CGFloat(layers)          // 1, 0.75, 0.5, 0.25
+            let m = CAGradientLayer()
+            m.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+            m.locations = [0, NSNumber(value: Double(end * 0.45)), NSNumber(value: Double(end))]
+            blur.layer.mask = m
+            masks.append(m)
+            addSubview(blur)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for m in masks { m.frame = bounds }
     }
 }
 
