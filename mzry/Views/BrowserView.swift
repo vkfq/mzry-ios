@@ -1,0 +1,257 @@
+import SwiftUI
+import WebKit
+
+struct BrowserView: View {
+    enum Sheet: String, Identifiable {
+        case settings, downloads
+        var id: String { rawValue }
+    }
+
+    @StateObject private var browser = Browser()
+    @State private var sheet: Sheet?
+    @State private var showTabs = false
+
+    var body: some View {
+        ZStack {
+            Theme.canvas.ignoresSafeArea()
+            if let tab = browser.current {
+                TabScreen(tab: tab, browser: browser, sheet: $sheet, showTabs: $showTabs)
+                    .id(tab.id)
+            }
+        }
+        .sheet(item: $sheet) { s in
+            switch s {
+            case .settings: SettingsView(browser: browser)
+            case .downloads: DownloadsView(downloads: browser.downloads)
+            }
+        }
+        .fullScreenCover(isPresented: $showTabs) {
+            TabsView(browser: browser, isPresented: $showTabs)
+        }
+    }
+}
+
+/// One tab: the page edge to edge, with the glass toolbar floating over its bottom.
+struct TabScreen: View {
+    @ObservedObject var tab: BrowserTab
+    @ObservedObject var browser: Browser
+    @Binding var sheet: BrowserView.Sheet?
+    @Binding var showTabs: Bool
+
+    @State private var editing = false
+    @State private var query = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            WebHost(webView: tab.webView)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .opacity(tab.showsStart ? 0 : 1)
+            if tab.showsStart {
+                StartPage(incognito: tab.incognito)
+            }
+            if editing {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { stopEditing() }
+                    .transition(.opacity)
+            }
+            bar
+        }
+    }
+
+    // MARK: toolbar
+
+    private var bar: some View {
+        GlassGroup(spacing: 12) {
+            HStack(spacing: 10) {
+                if !editing {
+                    GlassIconButton(symbol: "chevron.left", disabled: !tab.canGoBack) { tab.webView.goBack() }
+                        .transition(.scale.combined(with: .opacity))
+                }
+                address
+                if !editing {
+                    tabsButton.transition(.scale.combined(with: .opacity))
+                    menu.transition(.scale.combined(with: .opacity))
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: editing)
+    }
+
+    private var address: some View {
+        HStack(spacing: 8) {
+            if editing {
+                Image(systemName: "magnifyingglass").foregroundStyle(Color.secondary)
+                TextField("Search or enter address", text: $query)
+                    .focused($focused)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.webSearch)
+                    .submitLabel(.go)
+                    .onSubmit {
+                        tab.load(query)
+                        stopEditing()
+                    }
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Button { startEditing() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: leadingSymbol)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.secondary)
+                        Text(displayText)
+                            .lineLimit(1)
+                            .foregroundStyle(tab.showsStart ? Color.secondary : Color.primary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if !tab.showsStart {
+                    Button {
+                        if tab.isLoading { tab.webView.stopLoading() } else { tab.webView.reload() }
+                    } label: {
+                        Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .font(.system(size: 16, weight: .medium))
+        .padding(.horizontal, 16)
+        .frame(height: 46)
+        .overlay(alignment: .bottom) { progressLine }
+        .glass(Capsule(), interactive: !editing, tint: tab.incognito ? Theme.accent.opacity(0.35) : nil)
+    }
+
+    @ViewBuilder
+    private var progressLine: some View {
+        if tab.isLoading && !editing {
+            GeometryReader { g in
+                Capsule()
+                    .fill(Theme.accent)
+                    .frame(width: g.size.width * max(0.05, tab.progress), height: 2)
+                    .animation(.easeOut(duration: 0.2), value: tab.progress)
+            }
+            .frame(height: 2)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 3)
+        }
+    }
+
+    private var tabsButton: some View {
+        Button {
+            Task {
+                await tab.captureSnapshot()
+                showTabs = true
+            }
+        } label: {
+            Text("\(browser.tabs.count)")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(Color.white)
+                .frame(width: 20, height: 20)
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(Color.white, lineWidth: 1.6))
+                .frame(width: 46, height: 46)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glass(Circle(), interactive: true)
+    }
+
+    private var menu: some View {
+        Menu {
+            Button { browser.newTab() } label: { Label("New Tab", systemImage: "plus.square.on.square") }
+            Button { browser.newTab(incognito: true) } label: { Label("New Private Tab", systemImage: "eye.slash") }
+            if !tab.showsStart {
+                Divider()
+                Button { tab.webView.goForward() } label: { Label("Forward", systemImage: "chevron.right") }
+                    .disabled(!tab.canGoForward)
+                if let u = tab.url {
+                    ShareLink(item: u) { Label("Share", systemImage: "square.and.arrow.up") }
+                }
+                Button { tab.findOnPage() } label: { Label("Find on Page", systemImage: "text.magnifyingglass") }
+                Button { tab.toggleDesktop() } label: {
+                    Label(tab.desktop ? "Request Mobile Site" : "Request Desktop Site",
+                          systemImage: tab.desktop ? "iphone" : "desktopcomputer")
+                }
+            }
+            Divider()
+            Button { sheet = .downloads } label: { Label("Downloads", systemImage: "arrow.down.circle") }
+            Button { sheet = .settings } label: { Label("Settings", systemImage: "gearshape") }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: 46, height: 46)
+                .contentShape(Circle())
+        }
+        .glass(Circle(), interactive: true)
+    }
+
+    // MARK: helpers
+
+    private var leadingSymbol: String {
+        if tab.incognito { return "eye.slash" }
+        if tab.showsStart { return "magnifyingglass" }
+        return tab.url?.scheme == "https" ? "lock.fill" : "globe"
+    }
+
+    private var displayText: String {
+        if tab.showsStart { return "Search or enter address" }
+        if let host = tab.url?.host() {
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        return tab.title
+    }
+
+    private func startEditing() {
+        query = tab.showsStart ? "" : (tab.url?.absoluteString ?? "")
+        editing = true
+        DispatchQueue.main.async { focused = true }
+    }
+
+    private func stopEditing() {
+        focused = false
+        editing = false
+    }
+}
+
+/// Hosts the tab's WKWebView (the view is owned by the tab, so it survives SwiftUI updates).
+struct WebHost: UIViewRepresentable {
+    let webView: WKWebView
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.backgroundColor = .clear
+        attach(to: v)
+        return v
+    }
+
+    func updateUIView(_ v: UIView, context: Context) {
+        if webView.superview !== v { attach(to: v) }
+    }
+
+    private func attach(to v: UIView) {
+        v.subviews.forEach { $0.removeFromSuperview() }
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        v.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: v.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: v.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: v.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: v.bottomAnchor),
+        ])
+    }
+}
