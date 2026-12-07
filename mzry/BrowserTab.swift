@@ -16,6 +16,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var canGoForward = false
     @Published var snapshot: UIImage?
     @Published var desktop = false
+    /// Safari-style: the toolbar shrinks to a small pill while scrolling down the page.
+    @Published var chromeCollapsed = false
+    private var lastOffset: CGFloat = 0
 
     /// A tab with nothing loaded shows the mzry start page.
     var showsStart: Bool { url == nil }
@@ -57,6 +60,30 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         watch(\.isLoading) { $0.isLoading = $1 }
         watch(\.canGoBack) { $0.canGoBack = $1 }
         watch(\.canGoForward) { $0.canGoForward = $1 }
+        observations.append(webView.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+            let y = sv.contentOffset.y
+            let top = -sv.adjustedContentInset.top
+            let end = sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom
+            let user = sv.isTracking || sv.isDecelerating
+            MainActor.assumeIsolated { self?.scrolled(y: y, top: top, end: end, user: user) }
+        })
+    }
+
+    private func scrolled(y: CGFloat, top: CGFloat, end: CGFloat, user: Bool) {
+        defer { lastOffset = y }
+        guard user else { return }
+        let dy = y - lastOffset
+        if y <= top + 4 || (end > top && y >= end - 4) {
+            setCollapsed(false)
+        } else if dy > 6 {
+            setCollapsed(true)
+        } else if dy < -10 {
+            setCollapsed(false)
+        }
+    }
+
+    func setCollapsed(_ c: Bool) {
+        if chromeCollapsed != c { chromeCollapsed = c }
     }
 
     func load(_ input: String) {
@@ -112,6 +139,10 @@ extension BrowserTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         browser?.downloads.track(download)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        setCollapsed(false)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

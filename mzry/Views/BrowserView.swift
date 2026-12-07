@@ -44,20 +44,56 @@ struct TabScreen: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
+            // Full screen: the page runs under the status bar too (WebKit still insets it so nothing starts hidden).
             WebHost(webView: tab.webView)
-                .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea()
                 .opacity(tab.showsStart ? 0 : 1)
             if tab.showsStart {
                 StartPage(incognito: tab.incognito)
             }
+            statusBarBlur
             if editing {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { stopEditing() }
                     .transition(.opacity)
             }
-            bar
+            if tab.chromeCollapsed && !editing {
+                compactBar
+            } else {
+                bar.transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(.spring(response: 0.35, dampingFraction: 0.86), value: tab.chromeCollapsed)
+    }
+
+    /// Frosted strip behind the clock and battery; the page scrolls under it.
+    private var statusBarBlur: some View {
+        VStack(spacing: 0) {
+            Color.clear
+                .frame(height: 0)
+                .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
+            Spacer()
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// The toolbar while scrolling: just the site, small, at the very bottom. Tap to bring the bar back.
+    private var compactBar: some View {
+        Button { tab.setCollapsed(false) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: leadingSymbol).font(.system(size: 10, weight: .semibold))
+                Text(displayText).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 14)
+            .frame(height: 28)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glass(Capsule(), interactive: true)
+        .offset(y: 20)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     // MARK: toolbar
